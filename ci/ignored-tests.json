@@ -1,6 +1,6 @@
 {
   "schema": "native-platform.ignored-tests.v2",
-  "expected_test_count": 72,
+  "expected_test_count": 73,
   "cargo_targets": [
     {
       "package": "llama-native-engine",
@@ -556,6 +556,23 @@
       "target": "lib",
       "source": "crates/native/crates/llama-native-engine/src/lib.rs",
       "prerequisite": "requires MOM_LLAMA_MODEL_PATH and a real local GGUF",
+      "required_environment": [
+        "MOM_LLAMA_MODEL_PATH"
+      ],
+      "evidence_class": "real-model-runtime",
+      "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "test_id": "tests::real_hybrid_text_reuse_rejection_prefills_without_stale_positions",
+      "package": "llama-native-engine",
+      "target": "lib",
+      "source": "crates/native/crates/llama-native-engine/src/lib.rs",
+      "prerequisite": "requires MOM_LLAMA_MODEL_PATH pointing to a hybrid GGUF that rejects recurrent-state rollback",
       "required_environment": [
         "MOM_LLAMA_MODEL_PATH"
       ],
