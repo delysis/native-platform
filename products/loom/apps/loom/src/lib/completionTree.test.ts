@@ -55,3 +55,19 @@ describe('eight-way token tree', () => {
     expect(tree.follow(tree.prefix + edges[0].text, '')).toBe(false);
   });
 });
+
+it('keeps exact selected ancestry when different token splits spell identical text', () => {
+  const tree = new CompletionTree('scope', '', '');
+  const a = { token_id: 1, text: 'a' }, ab = { token_id: 2, text: 'ab' };
+  const b = { token_id: 3, text: 'b' }, c = { token_id: 4, text: 'c' };
+  tree.install([], [a, ab]); tree.install([1], [b]); tree.install([1, 3], [c]);
+  expect(tree.choose(a)).toBe(true);
+  expect(tree.choose(b)).toBe(true);
+  expect(tree.prefix).toBe('ab'); expect(tree.path).toEqual([1, 3]);
+  expect(tree.choose(c)).toBe(true);
+  expect(tree.follow('ab', '')).toBe(true);
+  expect(tree.path).toEqual([1, 3]);
+  expect(tree.follow('a', '')).toBe(true);
+  expect(tree.follow('ab', '')).toBe(true);
+  expect(tree.path).toEqual([1, 3]);
+});

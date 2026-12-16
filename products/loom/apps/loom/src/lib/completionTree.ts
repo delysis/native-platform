@@ -38,15 +38,35 @@ export class CompletionTree {
     this.prune();
     return true;
   }
+  /** A key chooses a token identity, even when another path spells the same bytes. */
+  choose(edge: TokenTreeEdge): boolean {
+    if (!this.choices.some(choice => choice.token_id === edge.token_id && choice.text === edge.text)) return false;
+    this.path = [...this.path, edge.token_id];
+    this.prefix += edge.text;
+    this.prune();
+    return true;
+  }
   /** Reuse exact cached ancestry after either a key choice or ordinary typing. */
   follow(prefix: string, suffix: string): boolean {
     if (suffix !== this.suffix || this.path.length >= 48) return false;
     if (prefix === this.prefix) return true;
     let found: number[] | null = prefix === this.rootPrefix ? [] : null;
-    for (const node of this.nodes.values()) {
-      if (node.text === prefix) { found = node.path; break; }
-      const edge = node.edges.find(edge => node.text + edge.text === prefix);
-      if (edge) { found = [...node.path, edge.token_id]; break; }
+    // Backtracking prefers the actual selected ancestry, not a different BPE
+    // segmentation that happens to produce the same manuscript bytes.
+    for (let depth = this.path.length - 1; depth >= 0 && found === null; depth--) {
+      const ancestor = this.nodes.get(key(this.path.slice(0, depth)));
+      if (ancestor?.text === prefix) found = ancestor.path;
+    }
+    // Ordinary typing continues the current subtree before considering a new
+    // path from an older root. Explicit key choices use choose(), above.
+    for (const currentSubtree of [true, false]) {
+      if (found !== null) break;
+      for (const node of this.nodes.values()) {
+        if (begins(node.path, this.path) !== currentSubtree) continue;
+        if (node.text === prefix) { found = node.path; break; }
+        const edge = node.edges.find(edge => node.text + edge.text === prefix);
+        if (edge) { found = [...node.path, edge.token_id]; break; }
+      }
     }
     if (!found) return false;
     this.path = [...found]; this.prefix = prefix; this.prune();

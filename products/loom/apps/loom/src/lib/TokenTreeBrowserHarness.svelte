@@ -15,7 +15,7 @@
     if (key !== tree.nodeKey || document.activeElement !== writing || writing.value !== tree.prefix) return;
     writing.setRangeText(edge.text, writing.selectionStart, writing.selectionEnd, 'end');
     value = writing.value;
-    tree.follow(value, ''); tree = tree;
+    tree.choose(edge); tree = tree;
   }
 </script>
 <section class="editor-stage" style="position:relative;height:400px;width:650px">

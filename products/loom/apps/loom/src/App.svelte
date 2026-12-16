@@ -1138,7 +1138,7 @@
       if (treeAccepted.length === 64) treeAccepted.shift();
       treeAccepted = [...treeAccepted, { scope: tree.scope, before, after: before + edge.text, suffix: tree.suffix, text: edge.text }];
       setNativeCompletionReversalArm(true);
-      tree.follow(tree.prefix + edge.text, tree.suffix);
+      tree.choose(edge);
       tokenTree = tree;
       void pumpTokenTree();
     }
