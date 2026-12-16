@@ -101,10 +101,22 @@ pub(super) fn execute(
     let mut root_reused = false;
     let mut prefill_tokens = 0;
     if cache.tokens.is_empty() || cache.prompt != request.prompt {
-        let tokens = model
+        let mut tokens = model
             .str_to_token(&request.prompt, AddBos::Always)
             .map_err(|error| native_decode_error("tokenize tree root", error))?;
-        if tokens.is_empty() || tokens.len() + MAX_PATH >= context.n_ctx() as usize {
+        if tokens.is_empty() {
+            // GPT-style base vocabularies (including Inkling) may explicitly
+            // disable BOS insertion. Seed an empty document with the model's
+            // own boundary token; never submit an empty llama_decode batch.
+            let boundary = [model.token_bos(), model.token_eos()]
+                .into_iter()
+                .find(|token| token.0 >= 0 && token.0 < model.n_vocab())
+                .ok_or_else(|| {
+                    invalid("empty tree root requires a model document-boundary token")
+                })?;
+            tokens.push(boundary);
+        }
+        if tokens.len() + MAX_PATH >= context.n_ctx() as usize {
             return Err(NativeError::new(
                 NativeErrorCode::PromptTooLarge,
                 "tree root exceeds the resident context",
@@ -385,6 +397,14 @@ mod tests {
         eprintln!(
             "typing replayed {} of {} prompt tokens",
             warm.prefill_tokens, warm.prompt_tokens
+        );
+        let empty = query("tree-empty-document", "")?;
+        assert_eq!(empty.choices.len(), 8);
+        assert!(empty.prompt_tokens > 0);
+        assert_eq!(empty.choices, query("tree-empty-repeat", "")?.choices);
+        eprintln!(
+            "empty document produced eight choices from {} boundary token(s)",
+            empty.prompt_tokens
         );
         owner.shutdown_joined()?;
         Ok(())
