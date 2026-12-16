@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { compositionOwnsKey } from './textEditingInteractions';
   import { TREE_KEYS } from './completionTree';
-  import type { TokenTreeEdge } from './ipc';
+  import { listenForTokenChoice, type TokenTreeEdge } from './ipc';
   export let choices: readonly TokenTreeEdge[] = [];
   export let nodeKey = '';
   export let focused = true;
@@ -11,6 +11,8 @@
   export let onReverse: () => boolean = () => false;
   export let onExit: () => void = () => {};
   let held = false;
+  let frameAt = Date.now();
+  $: { nodeKey; frameAt = Date.now(); }
   const pressed = new Set<string>();
   let element: HTMLDivElement | undefined;
   const label = (text: string): string => text.replace(/\n/gu, '↵').replace(/\t/gu, '⇥').replace(/^ +$/u, '␠');
@@ -43,10 +45,21 @@
     if (event.key === 'Alt' || !event.altKey) reset();
   }
   onMount(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenForTokenChoice(async (slot, timestamp) => {
+      if (disposed || !focused || blocked || timestamp < frameAt || !Number.isInteger(slot) || slot < 0 || slot >= 8) return;
+      const key = nodeKey, wasHeld = held;
+      held = true;
+      await tick();
+      if (!disposed && focused && !blocked && key === nodeKey) accept(slot);
+      if (!wasHeld) held = false;
+    }).then(stop => { if (disposed) stop(); else unlisten = stop; });
     window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
     window.addEventListener('blur', reset);
     return () => {
+      disposed = true; unlisten?.();
       window.removeEventListener('keydown', down, true);
       window.removeEventListener('keyup', up, true);
       window.removeEventListener('blur', reset);

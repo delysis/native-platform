@@ -389,7 +389,7 @@
     {
       "package": "tauri-plugin-loom",
       "src_path": "products/loom/crates/tauri-plugin-loom/build.rs",
-      "sha256": "8541295afb1da3c29997b1bfcab3149cf47d40abc7411dbc8a5caeab53c91c51"
+      "sha256": "67499adabfd69173985ef4fefc01a75795a9c9b8ca95a4c27d6ff5ce0f0ea635"
     },
     {
       "package": "mom-llama-app",

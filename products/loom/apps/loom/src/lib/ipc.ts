@@ -1011,9 +1011,9 @@ export function armCompletionReversal(armed: boolean): Promise<void> {
   return completionReversalArmInFlight;
 }
 
-export function armCompletionCandidate(active: boolean): Promise<void> {
+export function armCompletionCandidate(active: boolean, treeActive = false): Promise<void> {
   if (!isDesktopRuntime()) return Promise.resolve();
-  return invoke('completion_candidate_arm', { active });
+  return invoke('completion_candidate_arm', { active, treeActive });
 }
 
 export function setFocusMode(
@@ -1243,4 +1243,9 @@ export function tokenTreeNode(input: {
 }): Promise<TokenTreeNode> { return call('token_tree_node', { input }); }
 export function cancelTokenTreeNode(requestId: string): Promise<void> {
   return call('token_tree_cancel', { requestId });
+}
+
+export function listenForTokenChoice(handler: (slot: number, timestamp: number) => void): Promise<UnlistenFn> {
+  if (!isDesktopRuntime()) return Promise.resolve(() => {});
+  return listen<[number, number]>('loom://token-choice', ({ payload }) => handler(payload[0], payload[1]));
 }

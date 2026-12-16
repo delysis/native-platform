@@ -34,11 +34,14 @@ fn completion_reversal_arm(armed: bool) {
 }
 
 #[tauri::command]
-fn completion_candidate_arm(active: bool) {
+fn completion_candidate_arm(active: bool, tree_active: Option<bool>) {
     #[cfg(target_os = "macos")]
-    loom_macos_shortcut::set_candidate_active(active);
+    {
+        loom_macos_shortcut::set_candidate_active(active);
+        loom_macos_shortcut::set_tree_active(tree_active.unwrap_or(false));
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = active;
+    let _ = (active, tree_active);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -104,8 +107,13 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
+                let tree_handle = handle.clone();
                 loom_macos_shortcut::install(move || {
                     let _ = handle.emit(tauri_plugin_loom::REVERSE_COMPLETION_EVENT, ());
+                }, move |slot| {
+                    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+                    let _ = tree_handle.emit("loom://token-choice", (slot, millis));
                 });
             }
             Ok(())

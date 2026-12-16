@@ -35,7 +35,7 @@ pub(crate) async fn token_tree_node<R: Runtime>(
         let _application = lock_application_admission(&state, "growing token choices")?;
         let _model = lock_model_lifecycle(&state)?;
         let loaded = loaded_model(&state)?;
-        if loaded.profile.model_id != input.model_id {
+        if loaded.descriptor.stable_model_id != input.model_id {
             return Err(IpcFailure::new(
                 "tree_model_changed",
                 "The writing model changed",

@@ -1138,7 +1138,14 @@ it.each(['visual', 'source'])('the real App accepts three cached token-tree edge
   await expect.poll(text).not.toBe('Writing one five eight');
   await userEvent.keyboard('{Meta>}{Shift>}z{/Shift}{/Meta}');
   await expect.poll(text).toBe('Writing one five eight');
+  await userEvent.keyboard('{Alt>}');
+  await expect.poll(() => document.querySelector<HTMLButtonElement>('.token-tree-pad [data-slot="0"]')?.disabled).toBe(false);
+  await userEvent.keyboard('{/Alt}');
+  for (const listener of transport.listeners.get('loom://token-choice') ?? []) listener({ payload: [0, 0] });
+  await tick(); expect(text()).toBe('Writing one five eight');
+  for (const listener of transport.listeners.get('loom://token-choice') ?? []) listener({ payload: [0, Date.now()] });
+  await expect.poll(text).toBe('Writing one five eight one');
   await userEvent.keyboard('Z');
-  await expect.poll(() => nodes.some(node => node.prompt.endsWith('Writing one five eightZ')), { timeout: 10000 }).toBe(true);
+  await expect.poll(() => nodes.some(node => node.prompt.endsWith('Writing one five eight oneZ')), { timeout: 10000 }).toBe(true);
   expect(unexpected).toEqual([]);
 });

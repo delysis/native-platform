@@ -1022,6 +1022,7 @@
     captureFormattingSelection: () => boolean;
     clearFormattingSelection: () => void;
     refreshGhostPresentation: () => boolean;
+    reconcileCurrentSelection: () => boolean;
     applyFormatting: (action: VisualFormatAction, href?: string) => boolean;
     acceptGhostWord: (requireVisible?: boolean) => boolean;
     acceptLoompadText: (candidateId: string, presentationKey: string, text: string) => boolean;
@@ -1128,6 +1129,7 @@
         !tree.choices.some(choice => choice.token_id === edge.token_id && choice.text === edge.text)) return;
     const editor = mode === 'visual' ? visualEditor : sourceEditor;
     if (!editor?.hasExactFocus()) return;
+    if (mode === 'visual') visualEditor?.reconcileCurrentSelection();
     try { if (captureWeaveCursorByte() !== new TextEncoder().encode(tree.prefix).length) return; } catch { return; }
     const before = tree.prefix;
     const inserted = editor.replaceTokenBeforeCaret('', edge.text);
@@ -1151,6 +1153,7 @@
     const editor = mode === 'visual' ? visualEditor : sourceEditor;
     if (!last || !loompadActive || last.scope !== tokenTreeScope || !editor?.hasExactFocus() ||
         documentText !== last.after + last.suffix || compositionActive || editorReadonly) return false;
+    if (mode === 'visual') visualEditor?.reconcileCurrentSelection();
     try { if (captureWeaveCursorByte() !== new TextEncoder().encode(last.after).length) return false; } catch { return false; }
     treeAccepted = treeAccepted.slice(0, -1);
     const changed = editor.replaceTokenBeforeCaret(last.text, '');
@@ -1624,7 +1627,8 @@
     setNativeCompletionReversalArm(Boolean(editorFocused && (ghostUnconsumeText ||
       (loompadActive && treeAccepted.at(-1)?.scope === tokenTreeScope &&
        documentText === treeAccepted.at(-1)!.after + treeAccepted.at(-1)!.suffix))));
-    void armCompletionCandidate(Boolean(selectedInlineSuggestion?.text && editorFocused)).catch((error) => {
+    void armCompletionCandidate(Boolean(selectedInlineSuggestion?.text && editorFocused),
+      Boolean(loompadActive && editorFocused && windowFocused && !compositionActive && !editorReadonly)).catch((error) => {
       if (componentMounted) recordFailure(error);
     });
   }
