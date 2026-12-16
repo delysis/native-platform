@@ -82,6 +82,8 @@ export function documentReferenceDiagnostics(projectId: string, sessionId: strin
 // its bounded critical sections, so renderer classification is an ordering and
 // latency optimization rather than a correctness boundary.
 const INDEPENDENT_COMMANDS = new Set([
+  'token_tree_node',
+  'token_tree_cancel',
   'preferences_get',
   'preferences_update',
   'material_pdf_page',
@@ -1231,4 +1233,14 @@ export function collectionMembers(projectId: string, sessionId: string, id: stri
 }
 export function readCollectionMember(projectId: string, sessionId: string, id: string, occurrenceId: string, snapshotId: string): Promise<import('./materials').MaterialRead> {
   return call('collection_read_member', { projectId, sessionId, id, occurrenceId, snapshotId });
+}
+
+export interface TokenTreeEdge { token_id: number; text: string }
+export interface TokenTreeNode { request_id: string; choices: TokenTreeEdge[]; prompt_tokens: number; checkpoint_reused: boolean }
+export function tokenTreeNode(input: {
+  project_id: string; session_id: string; model_id: string;
+  request: { request_id: string; prompt: string; path: number[]; single_line: boolean }
+}): Promise<TokenTreeNode> { return call('token_tree_node', { input }); }
+export function cancelTokenTreeNode(requestId: string): Promise<void> {
+  return call('token_tree_cancel', { requestId });
 }

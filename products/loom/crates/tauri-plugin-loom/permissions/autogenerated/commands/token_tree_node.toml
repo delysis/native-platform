@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-token-tree-node"
+description = "Enables the token_tree_node command without any pre-configured scope."
+commands.allow = ["token_tree_node"]
+
+[[permission]]
+identifier = "deny-token-tree-node"
+description = "Denies the token_tree_node command without any pre-configured scope."
+commands.deny = ["token_tree_node"]

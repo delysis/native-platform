@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod token_tree;
 
 mod archive_friends;
 mod attachments;
@@ -558,6 +559,7 @@ pub struct PluginState {
     user_model_paths: Mutex<BTreeSet<PathBuf>>,
     automatic_budget: AutomaticBudgetAuthority,
     loompad_budget: Mutex<LoompadBudget>,
+    token_tree: token_tree::TreeOwner,
     generations: Arc<GenerationRegistry>,
     generation_lifecycle: GenerationSupervisor,
     generation_workers: GenerationWorkerRegistry,
@@ -647,6 +649,7 @@ impl PluginState {
             user_model_paths: Mutex::new(BTreeSet::new()),
             automatic_budget: AutomaticBudgetAuthority::default(),
             loompad_budget: Mutex::new(LoompadBudget::default()),
+            token_tree: token_tree::TreeOwner::default(),
             generations: Arc::new(GenerationRegistry::default()),
             generation_workers: GenerationWorkerRegistry::new(generation_lifecycle.clone()),
             generation_lifecycle,
@@ -2170,6 +2173,8 @@ impl Builder {
                 workspace_preview::response(&state, context.webview_label(), &request)
             })
             .invoke_handler(tauri::generate_handler![
+                token_tree::token_tree_node,
+                token_tree::token_tree_cancel,
                 preferences::preferences_get,
                 preferences::preferences_update,
                 signal_request,

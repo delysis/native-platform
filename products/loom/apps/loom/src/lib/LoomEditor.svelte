@@ -1,7 +1,7 @@
 <script lang="ts">
   import { compositionOwnsKey, handleHistoryInput } from './textEditingInteractions';
   import { baseKeymap, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
-  import { history, redo, undo } from 'prosemirror-history';
+  import { closeHistory, history, redo, undo } from 'prosemirror-history';
   import { keymap } from 'prosemirror-keymap';
   import type { Node as ProseMirrorNode } from 'prosemirror-model';
   import { EditorState, Selection } from 'prosemirror-state';
@@ -721,6 +721,15 @@
     view.dispatch(view.state.tr.replaceRange(anchor.from, anchor.to, imported.slice(0, imported.content.size)));
     projectDocument();
     view.focus();
+    return true;
+  }
+
+  export function replaceTokenBeforeCaret(remove: string, insert: string): boolean {
+    if (!view || readonly || composing || !view.hasFocus() || !view.state.selection.empty) return false;
+    const end = view.state.selection.from, start = end - remove.length;
+    if (start < 0 || view.state.doc.textBetween(start, end, '\n') !== remove) return false;
+    view.dispatch(closeHistory(view.state.tr).insertText(insert, start, end));
+    projectDocument(); view.focus();
     return true;
   }
 

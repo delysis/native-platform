@@ -19,6 +19,8 @@ mod residual_training_math;
 pub use residual_evaluation::{ResidualEvaluationTicket, VerifiedResidualEvaluation};
 pub use residual_training::{ResidualTrainingTicket, VerifiedResidualTraining};
 mod state_buffer;
+mod token_choices;
+pub use token_choices::{TokenChoice, TokenChoicesOutput, TokenChoicesRequest, TokenChoicesTicket};
 
 pub use controlled_runtime::{
     ControlledGenerationSubmission, ControlledGenerationTicket, ControlledRuntimeCostEvidence,
@@ -2286,6 +2288,12 @@ struct PreparedResidentPrefix {
 
 #[derive(Debug)]
 enum WorkerCommand {
+    TokenChoices {
+        request: TokenChoicesRequest,
+        result: Sender<NativeResult<TokenChoicesOutput>>,
+        cancellation: Arc<AtomicBool>,
+        request_lease: RequestLease,
+    },
     EvaluateResidual {
         request: llama_native_types::ResidualEvaluationRequest,
         result: Sender<NativeResult<VerifiedResidualEvaluation>>,
@@ -3962,6 +3970,7 @@ fn run_worker(
     let mut conversation_revision = 0_u64;
     let mut audio_projector_warmed = false;
     let mut controlled_token_contract = None;
+    let mut token_choice_root = token_choices::RootCheckpoint::default();
     let mut embedding_call_sequence = 0_u64;
     let mut controlled_call_sequence = 0_u64;
     let mut deferred_commands = VecDeque::new();
@@ -4087,6 +4096,32 @@ fn run_worker(
             continue;
         }
         match command {
+            WorkerCommand::TokenChoices {
+                request,
+                result,
+                cancellation,
+                request_lease,
+            } => {
+                if let Err(error) = request_lease.running() {
+                    let _ = result.send(Err(error));
+                    continue;
+                }
+                resident_text_prefix.invalidate();
+                sequence_token_counts.clear();
+                sequence_token_ids.clear();
+                set_status_state(&status, ModelRuntimeState::Ready, 1);
+                let output = token_choices::execute(
+                    &model,
+                    &mut context,
+                    &fingerprint,
+                    &mut token_choice_root,
+                    &request,
+                    &cancellation,
+                );
+                set_status_state(&status, ModelRuntimeState::Ready, 0);
+                let _ = request_lease.completed_or_failed(output.is_ok());
+                let _ = result.send(output);
+            }
             WorkerCommand::EvaluateResidual {
                 request,
                 result,
@@ -5345,6 +5380,16 @@ fn reject_queued_command(command: WorkerCommand) {
                 result_tx,
                 cancellations,
             );
+        }
+        WorkerCommand::TokenChoices {
+            result,
+            cancellation,
+            request_lease,
+            ..
+        } => {
+            cancellation.store(true, Ordering::Release);
+            let _ = request_lease.cancel_queued();
+            let _ = result.send(Err(cancelled()));
         }
         WorkerCommand::InspectControlledIdentity { response, .. } => {
             let _ = response.send(Err(cancelled()));
@@ -12349,7 +12394,7 @@ mod tests {
     );
 
     static TEST_ARTIFACT_DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
-    static REAL_MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static REAL_MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(Debug, Default)]
     struct TestAdmissionClock {
@@ -16538,6 +16583,7 @@ mod tests {
     fn real_hybrid_text_reuse_rejection_prefills_without_stale_positions()
     -> Result<(), Box<dyn std::error::Error>> {
         let _guard = REAL_MODEL_TEST_LOCK.lock().expect("real-model lock");
+        first_word_runtime::HYBRID_REPLAYS.store(0, Ordering::Relaxed);
         let mut config = NativeModelConfig::local(std::env::var("MOM_LLAMA_MODEL_PATH")?.into());
         config.device = NativeDevice::Auto;
         config.context_tokens = 4096;
@@ -16568,6 +16614,16 @@ mod tests {
                             seed: 41 + index,
                             temperature: 0.0,
                             max_tokens: 8,
+                            // Reject after an indented prefix has actually been
+                            // decoded, exercising recurrent suffix refusal.
+                            stop: if prompt.starts_with("```python") {
+                                ('a'..='z')
+                                    .chain('A'..='Z')
+                                    .map(|c| c.to_string())
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            },
                             ..SamplingConfig::default()
                         },
                         cached_prefix: None,
@@ -16575,9 +16631,16 @@ mod tests {
                     .collect(),
             };
             let mut baseline = None;
-            for (step, prompt) in [stable, stable, grown.as_str(), shortened, stable]
-                .into_iter()
-                .enumerate()
+            for (step, prompt) in [
+                stable,
+                stable,
+                grown.as_str(),
+                shortened,
+                stable,
+                "```python\ndef greet(name):\n",
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let outputs = require_ready(
                     handle
@@ -16616,6 +16679,12 @@ mod tests {
                 }
             }
         }
+        let replays = first_word_runtime::HYBRID_REPLAYS.load(Ordering::Relaxed);
+        eprintln!("word-choice full lane replays: {replays}");
+        assert!(
+            replays > 0,
+            "hybrid regression must exercise rejected word-proposal rewind"
+        );
         owner.shutdown_joined()?;
         Ok(())
     }

@@ -3537,6 +3537,58 @@ Denies the terminal_run_peer command without any pre-configured scope.
 <tr>
 <td>
 
+`loom:allow-token-tree-cancel`
+
+</td>
+<td>
+
+Enables the token_tree_cancel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`loom:deny-token-tree-cancel`
+
+</td>
+<td>
+
+Denies the token_tree_cancel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`loom:allow-token-tree-node`
+
+</td>
+<td>
+
+Enables the token_tree_node command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`loom:deny-token-tree-node`
+
+</td>
+<td>
+
+Denies the token_tree_node command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `loom:allow-visual-ghost-rendered`
 
 </td>

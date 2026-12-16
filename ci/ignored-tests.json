@@ -1,6 +1,6 @@
 {
   "schema": "native-platform.ignored-tests.v2",
-  "expected_test_count": 73,
+  "expected_test_count": 74,
   "cargo_targets": [
     {
       "package": "llama-native-engine",
@@ -1567,6 +1567,23 @@
       "evidence_class": "real-multimodal-model-runtime",
       "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
       "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "test_id": "token_choices::tests::real_hybrid_tree_expands_three_levels_without_partial_rewinds",
+      "package": "llama-native-engine",
+      "target": "lib",
+      "source": "crates/native/crates/llama-native-engine/src/token_choices.rs",
+      "prerequisite": "requires MOM_LLAMA_MODEL_PATH pointing to a hybrid GGUF",
+      "required_environment": [
+        "MOM_LLAMA_MODEL_PATH"
+      ],
+      "evidence_class": "real-model-runtime",
+      "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
     }
   ]
 }

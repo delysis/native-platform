@@ -1048,3 +1048,97 @@ it('keeps the actual writer choice while its exact sampler output grows', async 
   expect(observed!.witness.selected_run_id).toBe('intent-run-b');
   expect(observed!.witness.family_phase.kind).toBe('ready');
 }, 20_000);
+
+it.each(['visual', 'source'])('the real App accepts three cached token-tree edges and follows typing in %s', async (surface) => {
+  restoreStorage = Object.entries(localStorage); localStorage.clear();
+  restoreNative = Object.getOwnPropertyDescriptor(window, '__TAURI_INTERNALS__');
+  Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} });
+  const initialText = 'Writing';
+  const blob = await sha256(initialText);
+  const opened: OpenDocument = { summary: { document_id: 'tree-doc', relative_path: 'Untitled.md',
+    title: 'Untitled', kind: 'prose', revision_id: 'revision-1', active_blob_id: blob,
+    word_count: 1, externally_modified: false }, visible_blob_id: blob, text: initialText, transient_draft: null };
+  const project: ProjectSnapshot = { project_id: 'tree-project', session_id: 'tree-session', title: 'writing',
+    root: '/injected/writing', schema_version: 1, pending_recovery: 0, documents: [opened.summary] };
+  const model: ModelCapabilitySummary = {
+    model_id: 'tree-writer', display_name: 'Transport fixture', local: true, loaded: true,
+    header_verified: true, completion: true, chat: false, fill_in_middle: false, output_tokens: true,
+    logprobs: false, model_path: '/injected/model.gguf', file_bytes: 1, architecture: 'gemma4',
+    context_tokens: 4096, model_sha256: 'a'.repeat(64), projector_present: false, projector_sha256: null,
+    media_kinds: [], policy_candidate: null, policy_verified: { profile_id: 'gemma_4_e2b_base_q8_loom_v1', rank: 0 },
+    tested_profile: 'gemma_4_e2b_base_q8_loom_v1'
+  };
+  const nodes: Array<{ prompt: string; path: number[] }> = [];
+  const unexpected: string[] = [];
+  let revision = 'revision-1', sequence = 0;
+  transport.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
+    switch (command) {
+      case 'plugin:loom|cabal_snapshot': return null;
+      case 'plugin:loom|preferences_get': return { revision: '0', last_local_model: null, project_suggestions: { [project.project_id]: false } };
+      case 'plugin:loom|preferences_update': return { revision: '1', last_local_model: null, project_suggestions: { [project.project_id]: args.change.enabled } };
+      case 'plugin:loom|application_close_pending': return false;
+      case 'completion_reversal_arm': case 'completion_candidate_arm': case 'plugin:loom|suggestions_set':
+      case 'plugin:loom|focus_mode_set': case 'plugin:loom|token_tree_cancel': return;
+      case 'plugin:loom|project_current': return project;
+      case 'plugin:loom|workspace_roots_get': return { workspace_id: project.project_id, workspace_session_id: 'workspace-session', roots: [{ id: 'owner', name: project.title, owner: true, available: true, path: project.root, project_id: project.project_id }] };
+      case 'plugin:loom|document_open': return opened;
+      case 'plugin:loom|document_context_list': return { markdown: '', attachments: [], materials: [], revision: 'context-1' };
+      case 'plugin:loom|workspace_template_get': return { enabled: false, document_id: null, revision_id: null, error: null, config: { panes: {} } };
+      case 'plugin:loom|build_model_policy_get': return { name: 'writer-gemma4-base-v2', activation: 'quiet_default', canonical_sha256: '2d402d213b60ba65c4d018907e9eba67ccfbc1e97081cc0505f9713ae2dd89d2' };
+      case 'plugin:loom|model_catalog_list': case 'plugin:loom|model_download_list': case 'plugin:loom|material_list':
+      case 'plugin:loom|co_writer_list': case 'plugin:loom|workspace_pane_list': case 'plugin:loom|terminal_list': return [];
+      case 'plugin:loom|model_list': return [model];
+      case 'plugin:loom|inference_status': return { suggestions: null };
+      case 'plugin:loom|completion_snapshot': return { project_id: project.project_id, session_id: project.session_id,
+        document_id: opened.summary.document_id, branches: [], active_operations: [], next_cursor: null, has_more: false };
+      case 'plugin:loom|document_draft_upsert': return { document_id: args.documentId, source_revision_id: args.sourceRevisionId,
+        blob_id: await sha256(args.text), version: String(++sequence), kind: args.kind, updated_at_unix_ms: Date.now(), replayed: false };
+      case 'plugin:loom|document_checkpoint': {
+        const before = revision; revision = `revision-${++sequence}`;
+        return { command_id: args.commandId, command_kind: 'checkpoint', project_id: project.project_id, schema_version: 1,
+          source_revision_id: before, result_revision_id: revision, result_blob_id: await sha256(args.text), request_fingerprint: null,
+          replayed: false, visible_projection: { status: 'applied' }, artifact_ids: [], completed_at_unix_ms: Date.now() };
+      }
+      case 'plugin:loom|token_tree_node': {
+        const request = args.input.request;
+        nodes.push({ prompt: request.prompt, path: [...request.path] });
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return { request_id: request.request_id, prompt_tokens: 4, checkpoint_reused: request.path.length > 0,
+          choices: [' one', ' two', ' three', ' four', ' five', ' six', ' seven', ' eight'].map((text, token_id) => ({ text, token_id })) };
+      }
+      default: unexpected.push(command); throw new Error(`Unexpected native operation: ${command}`);
+    }
+  });
+  const target = document.createElement('div'); document.body.append(target);
+  mounted = mount(App, { target });
+  if (surface === 'source') {
+    await expect.element(page.getByRole('textbox', { name: 'Untitled, manuscript editor', exact: true })).toBeVisible();
+    await userEvent.keyboard('{Meta>}{Shift>}M{/Shift}{/Meta}');
+  }
+  const editor = page.getByRole('textbox', { name: surface === 'visual' ? 'Untitled, manuscript editor' : 'Markdown source editor', exact: true });
+  await expect.element(editor).toBeVisible();
+  const toggle = page.getByRole('button', { name: 'Ghost text', exact: true });
+  await expect.element(toggle).toHaveAttribute('aria-pressed', 'false');
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect.element(page.getByRole('button', { name: 'Loompad', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await editor.click(); await userEvent.keyboard('{Meta>}{ArrowRight}{/Meta}');
+  await expect.poll(() => nodes.some(node => node.prompt === initialText && node.path.join(',') === '0,4'), { timeout: 10000 }).toBe(true);
+  await userEvent.keyboard('{Alt>}');
+  await expect.element(page.getByRole('group', { name: 'Token choices' })).toBeVisible();
+  await userEvent.keyboard('[KeyE][KeyI][KeyL]{/Alt}');
+  const text = () => surface === 'visual' ? authorDomText(editor.element()) : (editor.element() as HTMLTextAreaElement).value;
+  await expect.poll(text).toBe('Writing one five eight');
+  await userEvent.keyboard('{Alt>}{ArrowLeft}{/Alt}');
+  await expect.poll(text).toBe('Writing one five');
+  await userEvent.keyboard('{Alt>}[KeyL]{/Alt}');
+  await expect.poll(text).toBe('Writing one five eight');
+  await userEvent.keyboard('{Meta>}z{/Meta}');
+  await expect.poll(text).not.toBe('Writing one five eight');
+  await userEvent.keyboard('{Meta>}{Shift>}z{/Shift}{/Meta}');
+  await expect.poll(text).toBe('Writing one five eight');
+  await userEvent.keyboard('Z');
+  await expect.poll(() => nodes.some(node => node.prompt.endsWith('Writing one five eightZ')), { timeout: 10000 }).toBe(true);
+  expect(unexpected).toEqual([]);
+});

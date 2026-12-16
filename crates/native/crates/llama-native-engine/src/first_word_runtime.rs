@@ -106,6 +106,10 @@ fn discard_proposal(branch: &mut ActiveBranch<'_>) {
     branch.forced_tokens.clear();
 }
 
+#[cfg(test)]
+pub(super) static HYBRID_REPLAYS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn reset_proposal(
     model: &LlamaModel,
     context: &mut LlamaContext<'_>,
@@ -124,7 +128,24 @@ fn reset_proposal(
         .map_err(|error| {
             native_decode_error("failed to discard rejected word proposal KV", error)
         })?;
-    require_kv_removal(removed)?;
+    if !removed && usize::try_from(prompt_position).ok() == Some(prompt_tokens.len()) {
+        // Hybrid recurrent state can refuse a suffix rewind. A complete text
+        // lane can be removed and replayed without touching sibling lanes.
+        let cleared = context
+            .clear_kv_cache_seq(Some(branch.sequence_id as u32), None, None)
+            .map_err(|error| native_decode_error("clear rejected word-choice lane", error))?;
+        require_kv_removal(cleared)?;
+        #[cfg(test)]
+        HYBRID_REPLAYS.fetch_add(1, Ordering::Relaxed);
+        let tokens = prompt_tokens
+            .iter()
+            .copied()
+            .map(LlamaToken::new)
+            .collect::<Vec<_>>();
+        decode_tokens_chunked(context, &tokens, branch.sequence_id, 0, false)?;
+    } else {
+        require_kv_removal(removed)?;
+    }
     discard_proposal(branch);
     branch.next_position = prompt_position;
     branch.state = GenerationState::Generating;
@@ -261,6 +282,15 @@ pub(super) fn generate(
         let admission_turn = branches.iter().zip(&gates).position(|(branch, gate)| {
             branch.state == GenerationState::Generating && gate.pending()
         });
+        // A rejected recurrent proposal may need a full lane replay, which
+        // replaces the context logits. Freeze every active tail before retries.
+        let tail_logits = branches
+            .iter()
+            .map(|branch| {
+                (branch.state == GenerationState::Generating && branch.generated > 0)
+                    .then(|| context.get_logits_ith(branch.logit_index).to_vec())
+            })
+            .collect::<Vec<_>>();
         let mut next_tokens = Vec::new();
         for (index, branch) in branches.iter_mut().enumerate() {
             if branch.state != GenerationState::Generating {
@@ -312,7 +342,9 @@ pub(super) fn generate(
                 initial_exclusions.insert(token.0);
                 token
             } else {
-                let logits = context.get_logits_ith(branch.logit_index);
+                let logits = tail_logits[index]
+                    .as_deref()
+                    .unwrap_or(&prompt_logits[index]);
                 let Some(token) =
                     sample_saved_logits(&mut branch.sampler, logits, &forbidden_token_ids)?
                 else {
