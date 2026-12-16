@@ -12,8 +12,9 @@
   import PaneDivider from './lib/PaneDivider.svelte';
   import PaneHeader from './lib/PaneHeader.svelte';
   import { visiblePanes, togglePaneVisibility } from './lib/paneLayout';
-  import Loompad from './lib/Loompad.svelte';
-  import { loompadPrefix, type LoompadLength } from './lib/loompad';
+  import TokenTreePad from './lib/TokenTreePad.svelte';
+  import { CompletionTree } from './lib/completionTree';
+  import { tokenTreeNode, cancelTokenTreeNode, type TokenTreeEdge } from './lib/ipc';
   import type { CompletionCandidate } from './lib/completionSession';
   import type { TerminalSourceRange } from './lib/terminalSelection';
   import { visibleWorkspaceDocuments, readPinnedOutputs, rememberPinnedOutputs } from './lib/workspaceRetention';
@@ -919,7 +920,6 @@
   let appliedNativeTitle = '';
   let suggestionsEnabled = false;
   let suggestionInteraction: 'ghost' | 'loompad' = 'ghost';
-  let loompadAccepting = false;
   $: loompadActive = suggestionsEnabled && suggestionInteraction === 'loompad';
   $: ghostTextHidden = loompadActive || inlineGhostHidden({ autocomplete: suggestionsEnabled, shuttle: shuttleEnabled });
   let suggestionsChanging = false;
@@ -978,17 +978,7 @@
   let branchPollEpoch = 0;
   let completionActiveRunIds: string[] = [];
   let authoritativeCompletionFamilyId: string | null = null;
-  let loompadReservoir: {
-    key: string; snapshotId: string; familyIds: string[]; nextOffset: number;
-    admittedAt: number; capture: WeaveCapture;
-  } | null = null;
-  $: loompadSnapshotKey = JSON.stringify([project?.project_id, project?.session_id,
-    document?.summary.document_id, document?.summary.revision_id, document?.visible_blob_id,
-    mode === 'visual' ? visualGhostTargetByte : sourceGhostTargetByte, currentWriter?.model_id,
-    contextEpoch, documentEpoch, completionController.intentEpoch, editVersion]);
-  // An ordinary ghost family is not a batch of distinct first-word choices.
-  $: loompadFamilyIds = loompadActive && loompadReservoir?.key === loompadSnapshotKey
-    ? loompadReservoir.familyIds : loompadActive ? [] : undefined;
+  $: loompadFamilyIds = loompadActive ? [] : undefined;
   let cancellingRunIds: string[] = [];
   let cancellationCommandByRun: Record<string, string> = {};
   let promotionArmedCandidateId: string | null = null;
@@ -1032,10 +1022,12 @@
     captureFormattingSelection: () => boolean;
     clearFormattingSelection: () => void;
     refreshGhostPresentation: () => boolean;
+    reconcileCurrentSelection: () => boolean;
     applyFormatting: (action: VisualFormatAction, href?: string) => boolean;
     acceptGhostWord: (requireVisible?: boolean) => boolean;
     acceptLoompadText: (candidateId: string, presentationKey: string, text: string) => boolean;
     reverseCompletion: () => boolean;
+    replaceTokenBeforeCaret: (remove: string, insert: string) => boolean;
     insertAttachmentMarkdown: (markdown: string, clientX?: number, clientY?: number) => boolean;
     captureAttachmentAnchor: (x: number, y: number) => VisualTextInsertionAnchor | null;
     insertMarkdownAtAnchor: (anchor: VisualTextInsertionAnchor, markdown: string) => boolean;
@@ -1051,11 +1043,126 @@
     acceptGhostWord: (requireVisible?: boolean) => boolean;
     acceptLoompadText: (candidateId: string, presentationKey: string, text: string) => boolean;
     reverseCompletion: () => boolean;
+    replaceTokenBeforeCaret: (remove: string, insert: string) => boolean;
     insertAttachmentMarkdown: (markdown: string) => boolean;
     insertTextAtSelection: (text: string) => boolean;
     captureTextInsertionAnchor: () => SourceTextInsertionAnchor | null;
     insertTextAtAnchor: (anchor: SourceTextInsertionAnchor, text: string) => boolean;
   } | null = null;
+  let tokenTree: CompletionTree | null = null;
+  let treeRequestId: string | null = null;
+  let treePumping = false;
+  let failedTree: CompletionTree | null = null;
+  let treeTimer: number | undefined;
+  let treeSerial = 0;
+  $: tokenTreeScope = JSON.stringify([project?.project_id, project?.session_id,
+    document?.summary.document_id, currentWriter?.model_id, mode, documentEpoch, contextEpoch]);
+  $: tokenTreeChoices = tokenTree?.choices ?? [];
+  $: tokenTreeNodeKey = tokenTree ? `${treeSerial}:${tokenTree.nodeKey}` : '';
+  $: syncTokenTree(loompadActive && windowFocused && !compositionActive && !editorReadonly && componentMounted,
+    tokenTreeScope, documentText, mode === 'visual' ? visualSelectionByte : sourceGhostTargetByte,
+    mode !== 'source' || sourceSelectionStart === sourceSelectionEnd);
+
+  function syncTokenTree(enabled: boolean, scope: string, text: string, byte: number | null, collapsed: boolean): void {
+    if (!enabled || !collapsed || !project || !document || !currentWriter) {
+      if (treeTimer !== undefined) window.clearTimeout(treeTimer);
+      treeTimer = undefined;
+      if (treeRequestId) void cancelTokenTreeNode(treeRequestId).catch(() => {});
+      tokenTree = null;
+      return;
+    }
+    if (byte === null) return;
+    const bytes = new TextEncoder().encode(text);
+    if (byte < 0 || byte > bytes.length) return;
+    let prefix: string; let suffix: string;
+    try {
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      prefix = decoder.decode(bytes.subarray(0, byte));
+      suffix = decoder.decode(bytes.subarray(byte));
+    } catch { return; }
+    if (tokenTree?.scope === scope && tokenTree.follow(prefix, suffix)) {
+      tokenTree = tokenTree;
+      void pumpTokenTree();
+      return;
+    }
+    if (treeRequestId) void cancelTokenTreeNode(treeRequestId).catch(() => {});
+    tokenTree = new CompletionTree(scope, prefix, suffix);
+    treeSerial++;
+    if (treeTimer !== undefined) window.clearTimeout(treeTimer);
+    treeTimer = window.setTimeout(() => { treeTimer = undefined; void pumpTokenTree(); }, 100);
+  }
+
+  async function pumpTokenTree(): Promise<void> {
+    if (treePumping || treeTimer !== undefined || !loompadActive || !windowFocused || compositionActive ||
+        !componentMounted || !tokenTree || tokenTree === failedTree || !project || !currentWriter) return;
+    treePumping = true;
+    try {
+      // Re-read the current path after each node; an author choice outranks every
+      // remaining sibling. Only one bounded native node can be in flight.
+      while (loompadActive && windowFocused && !compositionActive && tokenTree && project && currentWriter) {
+        const tree: CompletionTree = tokenTree;
+        const path = tree.nextMissing();
+        if (!path) break;
+        const requestId = `tree-${newUlid()}`;
+        treeRequestId = requestId;
+        try {
+          const node = await tokenTreeNode({ project_id: project.project_id, session_id: project.session_id,
+            model_id: currentWriter.model_id,
+            request: { request_id: requestId, prompt: tree.prompt, path, single_line: mode === 'visual' } });
+          if (tokenTree === tree && node.request_id === requestId) {
+            tree.install(path, node.choices);
+            tokenTree = tree;
+          }
+        } catch (error) {
+          if (tokenTree === tree && loompadActive) { failedTree = tree; recordFailure(error); break; }
+        } finally { if (treeRequestId === requestId) treeRequestId = null; }
+        if (treeTimer !== undefined) break;
+      }
+    } finally { treePumping = false; }
+  }
+
+  function acceptTreeToken(edge: TokenTreeEdge, nodeKey: string): void {
+    const tree = tokenTree;
+    if (!tree || nodeKey !== `${treeSerial}:${tree.nodeKey}` || tree.scope !== tokenTreeScope ||
+        documentText !== tree.prefix + tree.suffix || !loompadActive ||
+        !windowFocused || compositionActive || editorReadonly ||
+        !tree.choices.some(choice => choice.token_id === edge.token_id && choice.text === edge.text)) return;
+    const editor = mode === 'visual' ? visualEditor : sourceEditor;
+    if (!editor?.hasExactFocus()) return;
+    if (mode === 'visual') visualEditor?.reconcileCurrentSelection();
+    try { if (captureWeaveCursorByte() !== new TextEncoder().encode(tree.prefix).length) return; } catch { return; }
+    const before = tree.prefix;
+    const inserted = editor.replaceTokenBeforeCaret('', edge.text);
+    if (inserted) {
+      if (mode === 'source') commitSourceDraft();
+      if (treeAccepted.length === 64) treeAccepted.shift();
+      treeAccepted = [...treeAccepted, { scope: tree.scope, before, after: before + edge.text, suffix: tree.suffix, text: edge.text }];
+      setNativeCompletionReversalArm(true);
+      tree.choose(edge);
+      tokenTree = tree;
+      void pumpTokenTree();
+    }
+  }
+
+  let treeAccepted: Array<{ scope: string; before: string; after: string; suffix: string; text: string }> = [];
+  $: if (treeAccepted.length && (treeAccepted.at(-1)!.scope !== tokenTreeScope ||
+    documentText !== treeAccepted.at(-1)!.after + treeAccepted.at(-1)!.suffix)) treeAccepted = [];
+
+  function reverseTreeToken(): boolean {
+    const last = treeAccepted.at(-1);
+    const editor = mode === 'visual' ? visualEditor : sourceEditor;
+    if (!last || !loompadActive || last.scope !== tokenTreeScope || !editor?.hasExactFocus() ||
+        documentText !== last.after + last.suffix || compositionActive || editorReadonly) return false;
+    if (mode === 'visual') visualEditor?.reconcileCurrentSelection();
+    try { if (captureWeaveCursorByte() !== new TextEncoder().encode(last.after).length) return false; } catch { return false; }
+    treeAccepted = treeAccepted.slice(0, -1);
+    const changed = editor.replaceTokenBeforeCaret(last.text, '');
+    if (changed && mode === 'source') commitSourceDraft();
+    if (changed) syncTokenTree(true, tokenTreeScope, last.before + last.suffix,
+      new TextEncoder().encode(last.before).length, true);
+    return changed;
+  }
+
   let componentMounted = false;
   let editorFocusEpoch = 0;
   let nativeFullscreen = false;
@@ -1199,7 +1306,6 @@
     modelId: string;
     sourceDocument: OpenDocument;
     sourceMarkdown: string;
-    speculation?: { sampleTarget: 4 | 16 | 64 | 256; offset: number; key: string };
   }
 
   interface ModelDownloadCapture extends VerifiedDownloadForm {
@@ -1507,32 +1613,6 @@
       );
     }
   }
-  $: if (loompadActive && boundCompletionSession && loompadReservoir) {
-    const captured = loompadReservoir.capture;
-    const selected = selectedCompletionCandidate(boundCompletionSession);
-    const familyRunIds = new Set(branches.filter(branch =>
-      loompadReservoir?.familyIds.includes(branch.weave_command_id ?? '') &&
-      branch.source_revision_id === captured.sourceRevisionId
-    ).map(branch => branch.run_id));
-    // Only the exact author-approved prefix may separate this document from
-    // the retained native snapshot. Manual edits/context changes revoke it.
-    if (selected && familyRunIds.has(selected.runId) &&
-        project?.project_id === captured.projectId && project.session_id === captured.sessionId &&
-        document?.summary.document_id === captured.documentId && documentEpoch === captured.epoch &&
-        contextEpoch === captured.contextEpoch && currentWriter?.model_id === captured.modelId &&
-        insertAtUtf8Boundary(captured.sourceMarkdown, captured.cursorByte,
-          acceptedCompletionText(boundCompletionSession)) === documentText) {
-      const originals = inlineSuggestionFamily(captured.cursorByte, mode, {
-        branches, authoritativeFamilyIds: loompadReservoir.familyIds, requireExplicitFamily: true,
-        verifiedBodyByRun: verifiedBranchBodyByRun, liveTextByRun: liveBranchTextByRun,
-        liveTextSequenceByRun: liveBranchTextSequenceByRun, currentModel: currentWriter,
-        document: captured.sourceDocument, suggestionsEnabled: true, promotionReady: true,
-        dismissedCandidateIds,
-        manuscriptText: captured.sourceMarkdown, sourceNewline: sourceGhostNewline
-      });
-      refreshVisibleCompletionFamily(boundCompletionSession, originals);
-    }
-  }
   $: activeSuggestionFamily = completionView.activeFamily;
   $: selectedInlineSuggestion = completionView.selected;
   $: ghostSuggestion = mode === 'visual' ? selectedInlineSuggestion : null;
@@ -1544,8 +1624,11 @@
     const editorFocused = mode === 'source'
       ? Boolean(sourceEditor?.hasExactFocus())
       : Boolean(visualEditor?.hasExactFocus());
-    setNativeCompletionReversalArm(Boolean(ghostUnconsumeText && editorFocused));
-    void armCompletionCandidate(Boolean(selectedInlineSuggestion?.text && editorFocused)).catch((error) => {
+    setNativeCompletionReversalArm(Boolean(editorFocused && (ghostUnconsumeText ||
+      (loompadActive && treeAccepted.at(-1)?.scope === tokenTreeScope &&
+       documentText === treeAccepted.at(-1)!.after + treeAccepted.at(-1)!.suffix))));
+    void armCompletionCandidate(Boolean(selectedInlineSuggestion?.text && editorFocused),
+      Boolean(loompadActive && editorFocused && windowFocused && !compositionActive && !editorReadonly)).catch((error) => {
       if (componentMounted) recordFailure(error);
     });
   }
@@ -1684,7 +1767,7 @@
     activeGhostSuggestion.presentationKey !== announcedGhostPresentationKey
   ) {
     announcedGhostPresentationKey = activeGhostSuggestion.presentationKey;
-    announce('Suggestion available. Tab accepts one word; Option WASD chooses a word.');
+    announce('Suggestion available. Tab accepts one word; Option ESDF or IJKL chooses a token in Loompad.');
   }
   $: if (
     mode === 'visual' &&
@@ -2730,7 +2813,7 @@
         }
       })();
     }
-    const loompadIdleTimer = window.setInterval(() => void prefetchLoompad(), 5_000);
+
     window.addEventListener('compositionstart', textCompositionBoundary.start, true);
     window.addEventListener('compositionend', textCompositionBoundary.end, true);
     window.addEventListener('keydown', handleGlobalKeydownCapture, true);
@@ -2747,7 +2830,8 @@
       documentEpoch += 1;
       cabalEditor?.dispose();
       if (cabalTimer) clearTimeout(cabalTimer);
-      window.clearInterval(loompadIdleTimer);
+      if (treeTimer !== undefined) window.clearTimeout(treeTimer);
+      if (treeRequestId) void cancelTokenTreeNode(treeRequestId).catch(() => {});
       if (terminalPollTimer !== undefined) window.clearTimeout(terminalPollTimer);
       startupHeldForApplicationClose = false;
       workspaceRestoreSerial += 1;
@@ -6144,7 +6228,6 @@
     if (shuttleEnabled) await setShuttleEnabled(false);
     if (next === 'loompad' && suggestionInteraction !== next) {
       completionController = retireCompletionCandidates(completionController);
-      loompadReservoir = null;
     }
     suggestionInteraction = next;
     await setSuggestionsEnabled(enabled);
@@ -6155,38 +6238,6 @@
     await tick();
     if (mode === 'source') sourceEditor?.focusCurrentSelection();
     else visualEditor?.focusCurrentSelection();
-  }
-
-  function chooseLoompadCandidate(candidate: CompletionCandidate): void {
-    if (!loompadActive) return;
-    const current = activeSuggestionFamily.findIndex(item => item.runId === selectedInlineSuggestion?.runId);
-    const target = activeSuggestionFamily.findIndex(item => item.runId === candidate.runId && item.presentationKey === candidate.presentationKey);
-    if (target >= 0 && current >= 0) cycleActiveSuggestion(target - current);
-  }
-
-  async function acceptLoompadCandidate(candidate: CompletionCandidate, length: LoompadLength): Promise<void> {
-    if (!loompadActive || loompadAccepting || editorReadonly || compositionActive || !windowFocused) return;
-    const captured = { context: completionContextKey, text: documentText, version: editVersion };
-    const text = loompadPrefix(candidate.text, length, mode === 'visual');
-    if (!text) return;
-    loompadAccepting = true;
-    try {
-      chooseLoompadCandidate(candidate);
-      await tick();
-      if (!loompadActive || captured.context !== completionContextKey || captured.text !== documentText ||
-          captured.version !== editVersion || !windowFocused) return;
-      const accepted = mode === 'visual'
-        ? visualEditor?.acceptLoompadText(candidate.candidateId, candidate.presentationKey, text)
-        : sourceEditor?.acceptLoompadText(candidate.candidateId, candidate.presentationKey, text);
-      if (accepted) {
-        await tick();
-        // Retained tails stay usable while a fresh family grows at this caret.
-        if (loompadActive) {
-          if (activeBranchCount > 0) void cancelActiveBranches();
-          scheduleAutomaticSuggestions(editVersion, 250, 'document_edit');
-        }
-      }
-    } finally { loompadAccepting = false; }
   }
 
   function focusableElementsWithin(container: HTMLElement): HTMLElement[] {
@@ -6904,7 +6955,8 @@
   async function installReverseCompletionListener(): Promise<void> {
     try {
       const unlisten = await listenForReverseCompletion(() => {
-        if (mode === 'source') sourceEditor?.reverseCompletion();
+        if (loompadActive) reverseTreeToken();
+        else if (mode === 'source') sourceEditor?.reverseCompletion();
         else visualEditor?.reverseCompletion();
       });
       if (!componentMounted) {
@@ -8921,26 +8973,7 @@
       throw new Error('The desktop returned a branch outside the requested manuscript boundary.');
     }
     if (!weaveCaptureStillCurrent(captured)) return false;
-    if (captured.speculation) {
-      const batch = started.speculation;
-      if (!batch || batch.admission_policy !== (captured.mode === 'visual' ? 'distinct_visual_prose_v5' : 'distinct_v2') ||
-          !/^[a-f0-9]{64}$/.test(batch.snapshot_id) ||
-          batch.batch_offset !== captured.speculation.offset || batch.sample_target !== captured.speculation.sampleTarget) {
-        throw new Error('The desktop returned choices for a different sampling boundary.');
-      }
-      const previous = loompadReservoir?.key === captured.speculation.key ? loompadReservoir : null;
-      if (previous && previous.snapshotId !== batch.snapshot_id) throw new Error('The idle choice snapshot changed.');
-      const familyIds = previous?.familyIds ?? [];
-      if (!familyIds.includes(started.command_id) && batch.batch_offset !== familyIds.length * 4) {
-        throw new Error('The desktop skipped an idle choice batch.');
-      }
-      loompadReservoir = {
-        key: captured.speculation.key, snapshotId: batch.snapshot_id,
-        familyIds: familyIds.includes(started.command_id) ? familyIds : [...familyIds, started.command_id],
-        nextOffset: Math.max(previous?.nextOffset ?? 0, batch.batch_offset + 4),
-        admittedAt: previous?.familyIds.includes(started.command_id) ? previous.admittedAt : Date.now(), capture: captured
-      };
-    } else if (started.speculation) throw new Error('An ordinary suggestion returned an idle sampling policy.');
+    if (started.speculation) throw new Error('An ordinary suggestion returned an idle sampling policy.');
     const runIds = new Set(started.branches.map((branch) => branch.run_id));
     authoritativeCompletionFamilyId = started.command_id;
     branches = [
@@ -9079,35 +9112,8 @@
     staleWeaveCleanupTimers.add(timer);
   }
 
-  async function prefetchLoompad(): Promise<void> {
-    const reservoir = loompadReservoir;
-    if (!componentMounted || !loompadActive || !windowFocused || !reservoir || reservoir.nextOffset >= 256 ||
-        Date.now() - reservoir.admittedAt < 5_000 || compositionActive || loompadAccepting ||
-        activeBranchCount > 0 || completionActiveRunIds.length > 0 || !weaveCaptureStillCurrent(reservoir.capture)) return;
-    await startAutomaticWeave();
-  }
-
-  async function recoverLoompad(captured: WeaveCapture, recovery: NonNullable<LoomFailure['speculation_recovery']>): Promise<void> {
-    if (!captured.speculation || !weaveCaptureStillCurrent(captured)) return;
-    loompadReservoir = null;
-    let recovered = 0;
-    for (const [index, commandId] of recovery.command_ids.entries()) {
-      const status = await getWeaveStatus(captured.projectId, captured.sessionId, commandId);
-      if (!weaveCaptureStillCurrent(captured)) return;
-      if (!status?.speculation || status.speculation.snapshot_id !== recovery.snapshot_id ||
-          status.speculation.batch_offset !== index * 4 || ![4, 16, 64, 256].includes(status.speculation.sample_target)) {
-        throw new Error('Stored idle choices do not match their exact snapshot.');
-      }
-      if (!installWeaveSnapshot(status, { ...captured, commandId,
-        speculation: { ...captured.speculation, offset: index * 4, sampleTarget: status.speculation.sample_target } })) return;
-      recovered += 4;
-    }
-    if (recovered !== recovery.next_offset) {
-      throw new Error('Stored idle choices returned an incomplete batch history.');
-    }
-  }
-
   async function startAutomaticWeave(): Promise<boolean> {
+    if (loompadActive) { void pumpTokenTree(); return true; }
     if (loompadBackgroundPaused() || terminalIsBusy() || weaveStarting || !project || !document || !currentWriter) return false;
     const startingEditVersion = editVersion;
     if (compositionActive || !flushEditors()) return false;
@@ -9151,14 +9157,6 @@
       sourceDocument: document,
       sourceMarkdown: documentText
     };
-    if (loompadActive) {
-      const key = JSON.stringify([captured.projectId, captured.sessionId, captured.documentId,
-        captured.sourceRevisionId, captured.visibleBlobId, captured.cursorByte, captured.modelId,
-        captured.contextEpoch, captured.epoch, captured.intentEpoch, captured.editVersion]);
-      const offset = loompadReservoir?.key === key ? loompadReservoir.nextOffset : 0;
-      if (offset >= 256) return true;
-      captured.speculation = { key, offset, sampleTarget: offset < 4 ? 4 : offset < 16 ? 16 : offset < 64 ? 64 : 256 };
-    }
     weaveStarting = true;
     clearFailure();
     try {
@@ -9171,9 +9169,7 @@
         sourceRevisionId: captured.sourceRevisionId,
         expectedVisibleBlobId: captured.visibleBlobId,
         cursorByte: captured.cursorByte,
-        policy: captured.speculation
-          ? { kind: captured.mode === 'visual' ? 'loompad_visual_v4' : 'loompad_v2', sample_target: captured.speculation.sampleTarget, batch_offset: captured.speculation.offset }
-          : { kind: captured.mode === 'visual' ? 'automatic_visual_v5' : 'automatic_v2' }
+        policy: { kind: captured.mode === 'visual' ? 'automatic_visual_v5' : 'automatic_v2' }
       });
       if (installWeaveSnapshot(started, captured)) {
         uncertainWeave = null;
@@ -9198,18 +9194,7 @@
         // report their own failures, and command recovery below stays intact.
         const referenceNeedsAttention = failure.code === 'document_reference_missing' ||
           failure.code === 'document_reference_ambiguous';
-        if (captureIsCurrent && captured.speculation && failure.speculation_recovery) {
-          uncertainWeave = null;
-          try { await recoverLoompad(captured, failure.speculation_recovery); }
-          catch (recoveryError) {
-            recordFailure(recoveryError);
-            if (normalizeFailure(recoveryError).retryable) scheduleAutomaticSuggestions(editVersion, 5_000, 'retry');
-          }
-          if (failure.speculation_recovery.next_offset === 0) scheduleAutomaticSuggestions(editVersion, 5_000, 'retry');
-          return true;
-        }
-        if (captureIsCurrent && (failure.code === 'automatic_generation_throttled' ||
-            (captured.speculation && failure.code === 'generation_active'))) {
+        if (captureIsCurrent && failure.code === 'automatic_generation_throttled') {
           uncertainWeave = null;
           scheduleAutomaticSuggestions(editVersion, 5_000, 'retry');
           return true;
@@ -10695,8 +10680,8 @@
         {#if !activeMaterial && !materialsOpen}
         <button class="titlebar-button" class:suggestions-toggle={suggestionInteraction === 'ghost'} class:loompad-toggle={suggestionInteraction === 'loompad'}
           class:active={suggestionsEnabled} type="button"
-          aria-label={suggestionInteraction === 'ghost' ? 'Ghost text' : 'Loompad'}
-          title={suggestionsEnabled ? (suggestionInteraction === 'ghost' ? 'Switch to Loompad' : 'Switch to ghost text') : 'Enable suggestions'}
+          aria-label={suggestionInteraction === 'ghost' ? 'Ghost text' : 'Loompad'} aria-pressed={suggestionsEnabled}
+          title={suggestionsEnabled ? (suggestionInteraction === 'ghost' ? 'Switch to Loompad (Option+ESDF / IJKL)' : 'Switch to ghost text') : 'Enable suggestions'}
           disabled={!project || suggestionsChanging}
           on:click={() => void setSuggestionInteraction(suggestionsEnabled ? (suggestionInteraction === 'ghost' ? 'loompad' : 'ghost') : suggestionInteraction)}>
           {#if suggestionInteraction === 'ghost'}
@@ -11244,10 +11229,9 @@
               </div>
             {/if}
             {#if loompadActive}
-              <Loompad choices={activeSuggestionFamily} scope={completionContextKey} focused={windowFocused} selectedRunId={selectedInlineSuggestion?.runId ?? ''}
-                blocked={editorReadonly || compositionActive} visual={mode === 'visual'}
-                onChoose={chooseLoompadCandidate} onAccept={(candidate, length) => void acceptLoompadCandidate(candidate, length)}
-                onExit={() => { suggestionInteraction = 'ghost'; }} />
+              <TokenTreePad choices={tokenTreeChoices} nodeKey={tokenTreeNodeKey} focused={windowFocused}
+                blocked={editorReadonly || compositionActive} onAccept={acceptTreeToken} onReverse={reverseTreeToken}
+                onExit={() => void setSuggestionInteraction('ghost')} />
             {/if}
           </section>
 

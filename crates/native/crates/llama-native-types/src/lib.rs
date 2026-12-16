@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod token_choices;
+pub use token_choices::{TokenChoice, TokenChoicesOutput, TokenChoicesRequest};
+
 mod controlled_generation;
 mod exact_token_budget;
 mod first_word_choices;

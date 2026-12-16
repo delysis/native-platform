@@ -8,11 +8,12 @@ inline Markdown through the same ProseMirror schema used by the manuscript, so
 marks such as `**bold**` render as marks and serialize back to the exact Markdown.
 Source owns multiline Markdown.
 
-Loompad suppresses inline Ghost but renders four next-word choices with their
-streaming continuations. Emphasize the exact prefix that a W/A/S/D action accepts;
-keep the tail visible, preserve whitespace, and preserve run-to-key mappings as
-tails grow. Never reorder a published choice merely because a different stream
-advanced first. The overlay must not resize or write to the manuscript.
+Loompad suppresses inline Ghost and shows eight exact token edges while Option
+is held. Physical ESDF/IJKL keys choose the current eight slots. Each action
+inserts only that token's bytes; published slots remain immutable. The overlay
+does not resize or write to the manuscript. Native sampling excludes special,
+undecodable and control pieces (Source permits tab and newline). Subwords and
+leading whitespace remain intact.
 
 Acceptance freezes the already-authorized bytes and identities, not the length
 of future output. A retained run may append under a new presentation identity
@@ -91,13 +92,18 @@ source tree, executable and model actually exercised.
 
 ## Speculation budget
 
-Four current continuation streams cost four live paths, not an exhaustive tree.
-Precomputing four choices at every possible prefix through depth `d` requires
-`4^d` leaves (`4 + 16 + ... + 4^d` non-root nodes). Those are distinct guarantees.
-Use bounded lookahead, shared-prefix reuse, and pruning after the author's choice;
-never postpone the current preview until an exponential subtree is complete.
-A four-run refill is not evidence of four immediately available children at every
-deeper prefix. No such exhaustive scheduler is supplied by the preview repair.
+The transient tree expands breadth first through three edges: 8 current choices,
+64 grandchildren and 512 great-grandchildren (73 native evaluations, 584 edges).
+The current path always outranks sibling work. Exact matching typing follows
+cached ancestry; other edits, caret moves and scope changes start a new root.
+Only one bounded native node is in flight. Two bounded checkpoints retain the
+root and its stable typing prefix, rather than hundreds of native model states.
+Full lookahead is opportunistic, never a prerequisite for current choices.
+
+`completionTree.test.ts`, `tokenTree.browser.test.ts` and the real-App Visual
+and Source cases in `appCompletion.browser.test.ts` cover path growth, exact
+rendered key mappings, typing, reversal and stale state. The ignored native
+hybrid-tree regression supplies actual model/checkpoint evidence separately.
 
 Visual automatic V5 masks every non-EOG vocabulary token whose decoded piece
 contains an ASCII control byte, including tab, CR, LF, NUL and DEL, before every
@@ -111,7 +117,5 @@ automatic V2 policy and retains multiline Markdown. V3 and V4 records keep their
 original policy semantics. The captured editor mode fixes the request policy
 across an uncertain-command retry.
 
-Visual Loompad uses `loompad_visual_v4` with the same native Visual V5 policy as
-Visual Ghost. Source Loompad retains `loompad_v2`. The immutable
-batch records its admission policy; replay and presentation reject a different
-surface policy. Four-slot families and the 4/16/64/256 sampling caps are unchanged.
+Loompad tree nodes are transient local inference, not durable Ghost families.
+Only explicit accepted edges enter normal manuscript edit/save history.

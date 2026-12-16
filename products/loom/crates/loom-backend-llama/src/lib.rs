@@ -46,3 +46,5 @@ pub use adapter::{
 };
 pub use llama_native_host::JoinedHostSlot;
 pub use llama_native_types::{NativeEvidenceCapabilities, SamplerKind, SamplingConfig};
+
+pub use llama_native_engine::NativeModelHandle;

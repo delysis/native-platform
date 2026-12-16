@@ -847,6 +847,16 @@
     };
   }
 
+  export function replaceTokenBeforeCaret(remove: string, insert: string): boolean {
+    if (!element || readonly || composing || !nativeCompletionEditAvailable() ||
+        element.selectionStart !== element.selectionEnd) return false;
+    const end = element.selectionStart, start = end - remove.length;
+    if (start < 0 || element.value.slice(start, end) !== remove) return false;
+    const changed = applyCompletionTextEdit(element.value.slice(0, start) + insert + element.value.slice(end), start + insert.length);
+    onSelectionChange(element);
+    return changed;
+  }
+
   export function insertTextAtAnchor(
     anchor: { surfaceKey: string; value: string; start: number; end: number },
     text: string

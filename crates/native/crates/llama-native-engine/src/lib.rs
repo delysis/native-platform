@@ -19,6 +19,8 @@ mod residual_training_math;
 pub use residual_evaluation::{ResidualEvaluationTicket, VerifiedResidualEvaluation};
 pub use residual_training::{ResidualTrainingTicket, VerifiedResidualTraining};
 mod state_buffer;
+mod token_choices;
+pub use token_choices::{TokenChoice, TokenChoicesOutput, TokenChoicesRequest, TokenChoicesTicket};
 
 pub use controlled_runtime::{
     ControlledGenerationSubmission, ControlledGenerationTicket, ControlledRuntimeCostEvidence,
@@ -2286,6 +2288,12 @@ struct PreparedResidentPrefix {
 
 #[derive(Debug)]
 enum WorkerCommand {
+    TokenChoices {
+        request: TokenChoicesRequest,
+        result: Sender<NativeResult<TokenChoicesOutput>>,
+        cancellation: Arc<AtomicBool>,
+        request_lease: RequestLease,
+    },
     EvaluateResidual {
         request: llama_native_types::ResidualEvaluationRequest,
         result: Sender<NativeResult<VerifiedResidualEvaluation>>,
@@ -3962,6 +3970,7 @@ fn run_worker(
     let mut conversation_revision = 0_u64;
     let mut audio_projector_warmed = false;
     let mut controlled_token_contract = None;
+    let mut token_choice_root = token_choices::RootCheckpoint::default();
     let mut embedding_call_sequence = 0_u64;
     let mut controlled_call_sequence = 0_u64;
     let mut deferred_commands = VecDeque::new();
@@ -4087,6 +4096,32 @@ fn run_worker(
             continue;
         }
         match command {
+            WorkerCommand::TokenChoices {
+                request,
+                result,
+                cancellation,
+                request_lease,
+            } => {
+                if let Err(error) = request_lease.running() {
+                    let _ = result.send(Err(error));
+                    continue;
+                }
+                resident_text_prefix.invalidate();
+                sequence_token_counts.clear();
+                sequence_token_ids.clear();
+                set_status_state(&status, ModelRuntimeState::Ready, 1);
+                let output = token_choices::execute(
+                    &model,
+                    &mut context,
+                    &fingerprint,
+                    &mut token_choice_root,
+                    &request,
+                    &cancellation,
+                );
+                set_status_state(&status, ModelRuntimeState::Ready, 0);
+                let _ = request_lease.completed_or_failed(output.is_ok());
+                let _ = result.send(output);
+            }
             WorkerCommand::EvaluateResidual {
                 request,
                 result,
@@ -5346,6 +5381,16 @@ fn reject_queued_command(command: WorkerCommand) {
                 cancellations,
             );
         }
+        WorkerCommand::TokenChoices {
+            result,
+            cancellation,
+            request_lease,
+            ..
+        } => {
+            cancellation.store(true, Ordering::Release);
+            let _ = request_lease.cancel_queued();
+            let _ = result.send(Err(cancelled()));
+        }
         WorkerCommand::InspectControlledIdentity { response, .. } => {
             let _ = response.send(Err(cancelled()));
         }
@@ -6034,7 +6079,7 @@ fn generate_batch(
     } else {
         0
     };
-    let resident_prefix = if single_branch
+    let mut resident_prefix = if single_branch
         && cached_states[0].is_some_and(|state| {
             resident_prefix_wins(
                 resident_candidate,
@@ -6069,7 +6114,7 @@ fn generate_batch(
         validate_saved_sequence(state, index as i32, model.n_vocab(), fingerprint)?;
         prefix_lengths[index] = matched;
     }
-    let (shared_uncached_prefix, required_tokens) = if let Some(budget) = exact_cell_budget {
+    let (mut shared_uncached_prefix, required_tokens) = if let Some(budget) = exact_cell_budget {
         exact_budget_execution_values(
             budget,
             request,
@@ -6141,24 +6186,37 @@ fn generate_batch(
                 "resident prefix length does not fit the native KV position API",
             )
         })?;
-        context
+        let cropped = context
             .clear_kv_cache_seq(Some(0), Some(crop_start), None)
             .map_err(|error| {
                 native_decode_error("failed to crop the resident text KV prefix", error)
             })?;
-        let prior_sequences = tracking.token_ids.keys().copied().collect::<Vec<_>>();
-        for sequence_id in prior_sequences.into_iter().filter(|id| *id != 0) {
-            let sequence_id = u32::try_from(sequence_id).map_err(|_| {
-                NativeError::new(
-                    NativeErrorCode::Internal,
-                    "tracked native sequence ID was negative",
-                )
-            })?;
-            context
-                .clear_kv_cache_seq(Some(sequence_id), None, None)
-                .map_err(|error| {
-                    native_decode_error("failed to clear a prior text KV sequence", error)
+        if cropped {
+            let prior_sequences = tracking.token_ids.keys().copied().collect::<Vec<_>>();
+            for sequence_id in prior_sequences.into_iter().filter(|id| *id != 0) {
+                let sequence_id = u32::try_from(sequence_id).map_err(|_| {
+                    NativeError::new(
+                        NativeErrorCode::Internal,
+                        "tracked native sequence ID was negative",
+                    )
                 })?;
+                context
+                    .clear_kv_cache_seq(Some(sequence_id), None, None)
+                    .map_err(|error| {
+                        native_decode_error("failed to clear a prior text KV sequence", error)
+                    })?;
+            }
+        } else {
+            // Recurrent/hybrid state may reject partial removal. Its old suffix
+            // is still live, so reuse cannot authorize decoding earlier positions.
+            context.clear_kv_cache();
+            resident_prefix = 0;
+            if uncached_indices.len() == 1 {
+                // A single branch's shared prefix represented resident reuse
+                // alone. Prefill its complete prompt and report no cache hit.
+                shared_uncached_prefix = 0;
+                prefix_lengths[uncached_indices[0]] = 0;
+            }
         }
     }
     tracking.token_counts.clear();
@@ -12336,7 +12394,7 @@ mod tests {
     );
 
     static TEST_ARTIFACT_DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
-    static REAL_MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static REAL_MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(Debug, Default)]
     struct TestAdmissionClock {
@@ -16518,6 +16576,117 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    #[ignore = "requires MOM_LLAMA_MODEL_PATH pointing to a hybrid GGUF that rejects recurrent-state rollback"]
+    fn real_hybrid_text_reuse_rejection_prefills_without_stale_positions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = REAL_MODEL_TEST_LOCK.lock().expect("real-model lock");
+        first_word_runtime::HYBRID_REPLAYS.store(0, Ordering::Relaxed);
+        let mut config = NativeModelConfig::local(std::env::var("MOM_LLAMA_MODEL_PATH")?.into());
+        config.device = NativeDevice::Auto;
+        config.context_tokens = 4096;
+        config.batch_tokens = 512;
+        config.max_sequences = 4;
+        let owner = NativeModelOwner::load(config)?;
+        let handle = owner.handle();
+        let stable =
+            "The old observatory stood above the winter harbor, and every night its brass dome";
+        let grown = format!("{stable} gathered a new skin of salt");
+        let shortened = "The old observatory stood above the winter harbor";
+        for count in [4, 1] {
+            let family = |step: usize, prompt: &str| GenerationBatchRequest {
+                first_word_choices: (count == 4).then_some(FirstWordChoicePolicy::DistinctV2),
+                request_id: format!("hybrid-reuse-{count}-{step}"),
+                model_id: handle.status().model_id,
+                media: Vec::new(),
+                cases: (0..count)
+                    .map(|index| GenerationCase {
+                        case_id: format!("case-{index}"),
+                        input: GenerationInput::Completion {
+                            prompts: vec![CompletionPrompt::Text {
+                                text: prompt.to_owned(),
+                                special_tokens: SpecialTokenPolicy::AddBosParseSpecial,
+                            }],
+                        },
+                        sampling: SamplingConfig {
+                            seed: 41 + index,
+                            temperature: 0.0,
+                            max_tokens: 8,
+                            // Reject after an indented prefix has actually been
+                            // decoded, exercising recurrent suffix refusal.
+                            stop: if prompt.starts_with("```python") {
+                                ('a'..='z')
+                                    .chain('A'..='Z')
+                                    .map(|c| c.to_string())
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            },
+                            ..SamplingConfig::default()
+                        },
+                        cached_prefix: None,
+                    })
+                    .collect(),
+            };
+            let mut baseline = None;
+            for (step, prompt) in [
+                stable,
+                stable,
+                grown.as_str(),
+                shortened,
+                stable,
+                "```python\ndef greet(name):\n",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let outputs = require_ready(
+                    handle
+                        .generate_batch(family(step, prompt))?
+                        .wait_timeout(Duration::from_mins(5))?,
+                )?;
+                assert_eq!(outputs.len(), count as usize);
+                assert!(
+                    outputs.iter().all(|output| {
+                        output.state == GenerationState::Completed
+                            && output.real_engine_invoked
+                            && !output.fake_fixture
+                            && output.metrics.cache.resident_prefix_tokens == 0
+                    }),
+                    "rejected hybrid rollback must re-prefill, without reporting resident reuse"
+                );
+                if count == 1 {
+                    assert!(
+                        outputs
+                            .iter()
+                            .all(|output| output.metrics.shared_prefix_tokens == 0)
+                    );
+                }
+                let actual = outputs
+                    .iter()
+                    .map(|output| (output.text.clone(), output.generated_token_ids.clone()))
+                    .collect::<Vec<_>>();
+                if step == 0 {
+                    baseline = Some(actual);
+                } else if prompt == stable {
+                    assert_eq!(
+                        Some(actual),
+                        baseline,
+                        "re-prefill must preserve deterministic output"
+                    );
+                }
+            }
+        }
+        let replays = first_word_runtime::HYBRID_REPLAYS.load(Ordering::Relaxed);
+        eprintln!("word-choice full lane replays: {replays}");
+        assert!(
+            replays > 0,
+            "hybrid regression must exercise rejected word-proposal rewind"
+        );
+        owner.shutdown_joined()?;
+        Ok(())
     }
 
     fn one_second_tone_wav() -> Vec<u8> {

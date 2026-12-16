@@ -1,6 +1,6 @@
 {
   "schema": "native-platform.ignored-tests.v2",
-  "expected_test_count": 72,
+  "expected_test_count": 74,
   "cargo_targets": [
     {
       "package": "llama-native-engine",
@@ -389,7 +389,7 @@
     {
       "package": "tauri-plugin-loom",
       "src_path": "products/loom/crates/tauri-plugin-loom/build.rs",
-      "sha256": "8541295afb1da3c29997b1bfcab3149cf47d40abc7411dbc8a5caeab53c91c51"
+      "sha256": "67499adabfd69173985ef4fefc01a75795a9c9b8ca95a4c27d6ff5ce0f0ea635"
     },
     {
       "package": "mom-llama-app",
@@ -556,6 +556,23 @@
       "target": "lib",
       "source": "crates/native/crates/llama-native-engine/src/lib.rs",
       "prerequisite": "requires MOM_LLAMA_MODEL_PATH and a real local GGUF",
+      "required_environment": [
+        "MOM_LLAMA_MODEL_PATH"
+      ],
+      "evidence_class": "real-model-runtime",
+      "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "test_id": "tests::real_hybrid_text_reuse_rejection_prefills_without_stale_positions",
+      "package": "llama-native-engine",
+      "target": "lib",
+      "source": "crates/native/crates/llama-native-engine/src/lib.rs",
+      "prerequisite": "requires MOM_LLAMA_MODEL_PATH pointing to a hybrid GGUF that rejects recurrent-state rollback",
       "required_environment": [
         "MOM_LLAMA_MODEL_PATH"
       ],
@@ -1550,6 +1567,23 @@
       "evidence_class": "real-multimodal-model-runtime",
       "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
       "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "test_id": "token_choices::tests::real_hybrid_tree_expands_three_levels_without_partial_rewinds",
+      "package": "llama-native-engine",
+      "target": "lib",
+      "source": "crates/native/crates/llama-native-engine/src/token_choices.rs",
+      "prerequisite": "requires MOM_LLAMA_MODEL_PATH pointing to a hybrid GGUF",
+      "required_environment": [
+        "MOM_LLAMA_MODEL_PATH"
+      ],
+      "evidence_class": "real-model-runtime",
+      "promotion_prohibition": "Passing this test alone cannot promote product, packaged-app, cross-platform, or release readiness.",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
     }
   ]
 }

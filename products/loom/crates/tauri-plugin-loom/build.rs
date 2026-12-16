@@ -133,6 +133,8 @@ const COMMANDS: &[&str] = &[
     "branch_body",
     "weave_status",
     "weave_start",
+    "token_tree_node",
+    "token_tree_cancel",
     "workspace_chat_route",
     "terminal_run",
     "terminal_list",

@@ -301,10 +301,10 @@
           "markdownDescription": "Review device-specific idle model grants and explicitly prepare, submit, check, or cancel exact peer jobs. Grants bind the verified model and current cabal membership. This does not grant manuscript or local-tool authority.\n#### This permission set includes:\n\n- `allow-compute-host-snapshot`\n- `allow-compute-grant`\n- `allow-compute-revoke`\n- `allow-compute-peer-offers`\n- `allow-compute-job-prepare`\n- `allow-compute-job-get`\n- `allow-compute-jobs`\n- `allow-compute-job-submit`\n- `allow-compute-job-check`\n- `allow-compute-job-cancel`\n- `allow-terminal-recover`\n- `allow-terminal-run-peer`"
         },
         {
-          "description": "Load a local model and create, cancel, or retain private generation branches. This cannot promote model text into the active manuscript.\n#### This permission set includes:\n\n- `allow-model-load`\n- `allow-audio-synthesize`\n- `allow-model-load-catalog-candidate`\n- `allow-model-load-policy-candidate`\n- `allow-model-unload`\n- `allow-weave-start`\n- `allow-terminal-run`\n- `allow-terminal-list`\n- `allow-terminal-cancel`\n- `allow-workspace-pane-run`\n- `allow-workspace-pane-list`\n- `allow-workspace-pane-cancel`\n- `allow-generation-cancel`\n- `allow-candidate-keep`\n- `allow-suggestions-set`\n- `allow-focus-mode-set`",
+          "description": "Load a local model and create, cancel, or retain private generation branches. This cannot promote model text into the active manuscript.\n#### This permission set includes:\n\n- `allow-model-load`\n- `allow-audio-synthesize`\n- `allow-model-load-catalog-candidate`\n- `allow-model-load-policy-candidate`\n- `allow-model-unload`\n- `allow-weave-start`\n- `allow-token-tree-node`\n- `allow-token-tree-cancel`\n- `allow-terminal-run`\n- `allow-terminal-list`\n- `allow-terminal-cancel`\n- `allow-workspace-pane-run`\n- `allow-workspace-pane-list`\n- `allow-workspace-pane-cancel`\n- `allow-generation-cancel`\n- `allow-candidate-keep`\n- `allow-suggestions-set`\n- `allow-focus-mode-set`",
           "type": "string",
           "const": "local-generation",
-          "markdownDescription": "Load a local model and create, cancel, or retain private generation branches. This cannot promote model text into the active manuscript.\n#### This permission set includes:\n\n- `allow-model-load`\n- `allow-audio-synthesize`\n- `allow-model-load-catalog-candidate`\n- `allow-model-load-policy-candidate`\n- `allow-model-unload`\n- `allow-weave-start`\n- `allow-terminal-run`\n- `allow-terminal-list`\n- `allow-terminal-cancel`\n- `allow-workspace-pane-run`\n- `allow-workspace-pane-list`\n- `allow-workspace-pane-cancel`\n- `allow-generation-cancel`\n- `allow-candidate-keep`\n- `allow-suggestions-set`\n- `allow-focus-mode-set`"
+          "markdownDescription": "Load a local model and create, cancel, or retain private generation branches. This cannot promote model text into the active manuscript.\n#### This permission set includes:\n\n- `allow-model-load`\n- `allow-audio-synthesize`\n- `allow-model-load-catalog-candidate`\n- `allow-model-load-policy-candidate`\n- `allow-model-unload`\n- `allow-weave-start`\n- `allow-token-tree-node`\n- `allow-token-tree-cancel`\n- `allow-terminal-run`\n- `allow-terminal-list`\n- `allow-terminal-cancel`\n- `allow-workspace-pane-run`\n- `allow-workspace-pane-list`\n- `allow-workspace-pane-cancel`\n- `allow-generation-cancel`\n- `allow-candidate-keep`\n- `allow-suggestions-set`\n- `allow-focus-mode-set`"
         },
         {
           "description": "Promote an explicitly selected private candidate into the active manuscript through Loom's source-bound store command.\n#### This permission set includes:\n\n- `allow-candidate-promote`",
@@ -1871,6 +1871,30 @@
           "type": "string",
           "const": "deny-terminal-run-peer",
           "markdownDescription": "Denies the terminal_run_peer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the token_tree_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-token-tree-cancel",
+          "markdownDescription": "Enables the token_tree_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the token_tree_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-token-tree-cancel",
+          "markdownDescription": "Denies the token_tree_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the token_tree_node command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-token-tree-node",
+          "markdownDescription": "Enables the token_tree_node command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the token_tree_node command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-token-tree-node",
+          "markdownDescription": "Denies the token_tree_node command without any pre-configured scope."
         },
         {
           "description": "Enables the visual_ghost_rendered command without any pre-configured scope.",
